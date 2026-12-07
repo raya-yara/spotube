@@ -116,3 +116,8 @@ android/app/.cxx
 /bun.lock
 
 **/target/
+
+# Signing keys must never be committed
+*.jks
+*.keystore
+*.p12
