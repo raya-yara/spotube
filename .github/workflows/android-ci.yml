@@ -86,6 +86,28 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
 
+      # AudioPlayerTest (desktop player) needs VLC, a sound output and five audio files, and the
+      # repository ships none. Generated tones keep copyrighted audio out of the repository.
+      - name: Prepare desktop player tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvlc5 vlc-plugin-base pulseaudio pulseaudio-utils
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=ci
+          pactl set-default-sink ci
+          python3 - <<'PY'
+          import math, struct, wave
+          rate = 44100
+          for i, hz in enumerate((220, 277, 330, 440, 554), start=1):
+              with wave.open(f"composeApp/src/jvmTest/resources/test-audio/tone-{i}.wav", "wb") as f:
+                  f.setnchannels(1)
+                  f.setsampwidth(2)
+                  f.setframerate(rate)
+                  f.writeframes(b"".join(
+                      struct.pack("<h", int(6000 * math.sin(2 * math.pi * hz * n / rate)))
+                      for n in range(rate * 30)))
+          PY
+
       # --continue: run every suite even if one fails, so the report is complete
       - name: Kotlin tests
         run: |
