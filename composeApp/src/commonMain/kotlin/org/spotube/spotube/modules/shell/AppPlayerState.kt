@@ -43,8 +43,8 @@ internal data class PlayerArtist(
 internal data class PlayerUiState(
     val queue: List<QueueEntry> = emptyList(),
     val currentQueueEntry: QueueEntry? = null,
-    val title: String = "No-op track title",
-    val artists: String = "No-op artists",
+    val title: String = "Unknown title",
+    val artists: String = "Unknown artist",
     val artistList: List<PlayerArtist> = emptyList(),
     val album: String = "",
     val position: Duration = 0.milliseconds,
