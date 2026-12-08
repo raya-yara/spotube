@@ -114,11 +114,15 @@ actual class AudioPlayer actual constructor(context: Any) : AudioPlayerInterface
     private var pausedByTransientFocusLoss: Boolean = false
     private var audioFocusRequest: AudioFocusRequest? = null
 
+    /** Whether playback may be heard now. False once another app takes the focus. Main thread. */
+    private var hasAudioFocus: Boolean = false
+
     private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         scope.launch {
             if (disposed) return@launch
             when (focusChange) {
                 AudioManager.AUDIOFOCUS_GAIN -> {
+                    hasAudioFocus = true
                     isDucked = false
                     applyVolume()
                     if (pausedByTransientFocusLoss) {
@@ -133,12 +137,14 @@ actual class AudioPlayer actual constructor(context: Any) : AudioPlayerInterface
                     }
                 }
                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                    hasAudioFocus = false
                     if (exoPlayer.isPlaying) {
                         pausedByTransientFocusLoss = true
                         exoPlayer.pause()
                     }
                 }
                 AudioManager.AUDIOFOCUS_LOSS -> {
+                    hasAudioFocus = false
                     pausedByTransientFocusLoss = false
                     isDucked = false
                     applyVolume()
@@ -170,10 +176,28 @@ actual class AudioPlayer actual constructor(context: Any) : AudioPlayerInterface
                 AudioManager.AUDIOFOCUS_GAIN
             )
         }
-        return result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        return hasAudioFocus
+    }
+
+    /**
+     * Takes the focus for playback that didn't start through [play] or [load]: the media session
+     * (lock screen, notification, headset buttons, Android Auto) drives [exoPlayer] directly.
+     * Pauses again if it's refused, e.g. during a call.
+     */
+    private fun ensureAudioFocus() {
+        if (hasAudioFocus) return
+        if (requestAudioFocus()) {
+            isDucked = false
+            pausedByTransientFocusLoss = false
+            applyVolume()
+        } else {
+            exoPlayer.pause()
+        }
     }
 
     private fun abandonAudioFocus() {
+        hasAudioFocus = false
         isDucked = false
         pausedByTransientFocusLoss = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -331,11 +355,15 @@ actual class AudioPlayer actual constructor(context: Any) : AudioPlayerInterface
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                syncPlayWhenReady(playWhenReady)
+                if (playWhenReady) ensureAudioFocus()
+                // Read again: it's paused if the focus was refused.
+                syncPlayWhenReady(exoPlayer.playWhenReady)
             }
 
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
                 syncCurrentItem()
+                // A failed track leaves the player idle, and changing tracks doesn't wake it.
+                if (exoPlayer.playerError != null) exoPlayer.prepare()
                 if (trackGainMissed) {
                     trackGainMissed = false
                     equalizerProcessor.trackGain = mediaItem?.mediaId?.let { trackGainSource?.gainFor(it) } ?: 1f
@@ -347,6 +375,8 @@ actual class AudioPlayer actual constructor(context: Any) : AudioPlayerInterface
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                // The code only: the cause can hold a stream address.
+                Log.w("AudioPlayer", "Playback failed: ${error.errorCodeName}")
                 _error.tryEmit(error)
             }
 
@@ -440,6 +470,8 @@ actual class AudioPlayer actual constructor(context: Any) : AudioPlayerInterface
                 isDucked = false
                 pausedByTransientFocusLoss = false
                 applyVolume()
+                // Idle after a failed track or stop(): play() alone would do nothing.
+                if (exoPlayer.playbackState == Player.STATE_IDLE && exoPlayer.mediaItemCount > 0) exoPlayer.prepare()
                 exoPlayer.play()
             }
         }
